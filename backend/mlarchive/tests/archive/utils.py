@@ -23,13 +23,13 @@ from mlarchive.archive.utils import (get_noauth, get_lists, get_lists_for_user,
     create_mbox_file, _get_lists_as_xml, get_subscribers, Subscriber,
     get_mailman_lists, get_membership, get_subscriber_counts, get_fqdn,
     rebuild_touched_months, MONTH_FILES_WATERMARK, MONTH_FILES_WATERMARK_OVERLAP,
-    MONTH_FILES_INITIAL_LOOKBACK, MONTH_FILES_LOCK, TaskLockHeld,
+    MONTH_FILES_INITIAL_LOOKBACK, MONTH_FILES_LOCK,
     MonthRebuildFailed, _export_lists, move_list, remove_selected, mark_not_spam,
     is_duplicate_message, is_mailman_footer, import_message_blob,
     strip_mailman_footer, get_footer_tokens,
     create_cf_worker_templates, _get_removed_message, move_list_blobs, move_list_blobs_lock_name)
 from mlarchive.archive.models import (User, Message, Redirect, MailmanMember, UserEmail,
-    StoredObject, TaskLock, Watermark, shorten_hashcode)
+    StoredObject, TaskLock, TaskLockHeld, Watermark, shorten_hashcode)
 from mlarchive.archive.mail import make_hash, archive_message, MessageWrapper, make_content_digest
 from mlarchive.archive.forms import AdvancedSearchForm
 from mlarchive.archive.backends.elasticsearch import search_from_form

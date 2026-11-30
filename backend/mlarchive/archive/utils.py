@@ -19,7 +19,7 @@ import mailmanclient
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
-from django.db import IntegrityError, connection
+from django.db import connection
 from django.db.models.functions import TruncMonth
 from django.http import HttpResponse
 from django.core.exceptions import ValidationError
@@ -32,7 +32,7 @@ from django.utils import timezone
 
 from mlarchive.archive import derived
 from mlarchive.archive.models import (EmailList, Subscriber, Redirect, MailmanMember,
-    User, Message, StoredObject, TaskLock, Watermark, shorten_hashcode)
+    User, Message, StoredObject, TaskLock, TaskLockHeld, Watermark, shorten_hashcode)
 from mlarchive.archive.mail import MessageWrapper, archive_message, make_content_digest, make_hash
 from mlarchive.archive.storage_utils import (retrieve_bytes, store_bytes, exists_in_storage,
     remove_from_storage, get_metadata, find_by_checksum, move_object)
@@ -862,10 +862,6 @@ def create_mbox_file(month, year, elist):
     mbox.close()
 
 
-class TaskLockHeld(Exception):
-    """A run found its TaskLock already held."""
-
-
 class MonthRebuildFailed(Exception):
     """One or more month files failed to rebuild; the watermark was not advanced."""
 
@@ -877,18 +873,8 @@ def rebuild_touched_months():
     returns the (list name, 'YYYY-MM') pairs rebuilt. Raises TaskLockHeld if
     another run holds the lock.
     """
-    try:
-        TaskLock.objects.create(name=MONTH_FILES_LOCK)
-    except IntegrityError:
-        lock = TaskLock.objects.filter(name=MONTH_FILES_LOCK).first()
-        since = lock.created if lock else 'unknown'
-        raise TaskLockHeld(
-            f'rebuild_touched_months: TaskLock {MONTH_FILES_LOCK!r} held since {since}. '
-            f'If no run is in progress, delete it in the admin.')
-    try:
+    with TaskLock.get_lock(MONTH_FILES_LOCK):
         return _rebuild_touched_months()
-    finally:
-        TaskLock.objects.filter(name=MONTH_FILES_LOCK).delete()
 
 
 def _rebuild_touched_months():
@@ -1096,16 +1082,11 @@ def move_list_blobs(list_id, private):
     """
     email_list = EmailList.objects.get(pk=list_id)
     stats = Counter(moved=0, missing=0, failed=0)
-    lock_name = move_list_blobs_lock_name(list_id)
     try:
-        TaskLock.objects.create(name=lock_name)
-    except IntegrityError:
+        with TaskLock.get_lock(move_list_blobs_lock_name(list_id)):
+            _move_list_blobs(email_list, private, stats)
+    except TaskLockHeld:
         logger.warning(f'move_list_blobs: a move of {email_list.name} is already running')
-        return stats
-    try:
-        _move_list_blobs(email_list, private, stats)
-    finally:
-        TaskLock.objects.filter(name=lock_name).delete()
     return stats
 
 

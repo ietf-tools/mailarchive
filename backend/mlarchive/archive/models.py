@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from email.utils import parseaddr
 from email import policy as email_policy
 import datetime
@@ -11,7 +12,7 @@ import subprocess
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.forms.models import model_to_dict
 from django.urls import reverse
 from django.utils.http import urlencode
@@ -702,6 +703,10 @@ class StoredObject(models.Model):
         return f'{self.store}:{self.name}'
 
 
+class TaskLockHeld(Exception):
+    """A run found its TaskLock already held."""
+
+
 class TaskLock(models.Model):
     """A named lock that keeps two runs of a task from overlapping."""
 
@@ -710,6 +715,30 @@ class TaskLock(models.Model):
 
     def __str__(self):
         return f'{self.name} since {self.created}'
+
+    @classmethod
+    @contextmanager
+    def get_lock(cls, name):
+        """Hold the named lock for the duration of the with block.
+
+        Raises TaskLockHeld, without running the block, if another run holds
+        it. A lock left behind by a run that died stays until an administrator
+        deletes it.
+        """
+        try:
+            # savepoint, so a held lock doesn't break a caller's transaction
+            with transaction.atomic():
+                cls.objects.create(name=name)
+        except IntegrityError:
+            lock = cls.objects.filter(name=name).first()
+            since = lock.created if lock else 'unknown'
+            raise TaskLockHeld(
+                f'TaskLock {name!r} held since {since}. '
+                f'If no run is in progress, delete it in the admin.') from None
+        try:
+            yield
+        finally:
+            cls.objects.filter(name=name).delete()
 
 
 class Watermark(models.Model):

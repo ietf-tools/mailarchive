@@ -871,8 +871,11 @@ class MonthRebuildFailed(Exception):
 
 
 def rebuild_touched_months():
-    """Rebuild the month files of every public list-month with a message changed
-    since the last run, and return the (list name, 'YYYY-MM') pairs rebuilt.
+    """Rebuild the month files of list-months changed since the last run.
+
+    Covers every public list-month with a message changed since the last run and
+    returns the (list name, 'YYYY-MM') pairs rebuilt. Raises TaskLockHeld if
+    another run holds the lock.
     """
     try:
         TaskLock.objects.create(name=MONTH_FILES_LOCK)

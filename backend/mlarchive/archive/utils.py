@@ -869,9 +869,8 @@ def create_mbox_file(month, year, elist):
                     f.write(entry)
         os.chmod(temp_path, 0o644)
         os.replace(temp_path, path)
-    except BaseException:
-        os.remove(temp_path)
-        raise
+    finally:
+        pathlib.Path(temp_path).unlink(missing_ok=True)
 
 
 def mbox_entry(message):

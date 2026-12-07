@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from pathlib import Path
 
 import mailmanclient
 from django.conf import settings
@@ -1448,7 +1447,7 @@ def create_cf_worker_templates():
     varaibles to cloudflare worker mustache variables"""
     from mlarchive import __version__, __patch__
 
-    path = Path(settings.CF_WORKER_TEMPLATE_DIR, 'message-detail.html')
+    path = pathlib.Path(settings.CF_WORKER_TEMPLATE_DIR, 'message-detail.html')
     path.parent.mkdir(parents=True, exist_ok=True)
     context = {}
     context['server_mode'] = 'production'

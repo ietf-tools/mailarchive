@@ -93,12 +93,12 @@ class Command(BaseCommand):
         )
 
         PeriodicTask.objects.get_or_create(
-            name="Update MBOX",
-            task="mlarchive.archive.tasks.update_mbox_files_task",
+            name="Rebuild touched month files",
+            task="mlarchive.archive.tasks.rebuild_touched_months_task",
             defaults=dict(
                 enabled=False,
-                crontab=self.crontabs["daily"],
-                description="Update archive MBOX files"
+                crontab=self.crontabs["hourly"],
+                description="Rebuild the month files of messages changed since the last run"
             ),
         )
 

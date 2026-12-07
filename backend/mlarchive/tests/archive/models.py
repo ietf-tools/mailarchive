@@ -6,12 +6,13 @@ from email import policy
 from datetime import timezone
 
 from factories import EmailListFactory, ThreadFactory, MessageFactory
+from django.db import transaction
 from django.urls import reverse
 from django.utils.encoding import smart_str
 from django.utils.http import urlencode
 from mlarchive.archive.mail import make_hash
 from mlarchive.archive.models import (Message, Attachment, is_attachment, get_message_from_binary_file,
-    pad_hashcode, shorten_hashcode)
+    pad_hashcode, shorten_hashcode, TaskLock, TaskLockHeld)
 from mlarchive.utils.test_utils import message_from_file, load_message
 from mlarchive.utils.encoding import get_filename
 
@@ -363,3 +364,42 @@ def test_get_mail_from_binary_file():
     '''
     msg = get_message_from_binary_file(io.BytesIO(b), policy=policy.SMTP)
     assert isinstance(msg, email.message.EmailMessage)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_task_lock_get_lock():
+    """The lock exists only while the block runs."""
+    with TaskLock.get_lock('job'):
+        assert TaskLock.objects.filter(name='job').exists()
+    assert not TaskLock.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_task_lock_get_lock_released_on_error():
+    with pytest.raises(RuntimeError):
+        with TaskLock.get_lock('job'):
+            raise RuntimeError
+    assert not TaskLock.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_task_lock_get_lock_held():
+    """A held lock raises without running the block and is left in place."""
+    lock = TaskLock.objects.create(name='job')
+    ran = False
+    with pytest.raises(TaskLockHeld, match="'job' held since"):
+        with TaskLock.get_lock('job'):
+            ran = True
+    assert not ran
+    assert TaskLock.objects.filter(pk=lock.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_task_lock_get_lock_held_inside_transaction():
+    """A held lock leaves the caller's transaction usable."""
+    TaskLock.objects.create(name='job')
+    with transaction.atomic():
+        with pytest.raises(TaskLockHeld):
+            with TaskLock.get_lock('job'):
+                pass
+        assert TaskLock.objects.count() == 1

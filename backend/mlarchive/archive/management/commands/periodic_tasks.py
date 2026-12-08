@@ -102,6 +102,17 @@ class Command(BaseCommand):
             ),
         )
 
+        PeriodicTask.objects.get_or_create(
+            name="Reconcile derived artifacts",
+            task="mlarchive.archive.tasks.reconcile_derived_artifacts_task",
+            defaults=dict(
+                enabled=False,
+                crontab=self.crontabs["weekly"],
+                kwargs='{"repair": true}',
+                description="Repair message JSON and month files that disagree with the database"
+            ),
+        )
+
 
     def show_tasks(self):
         for label, crontab in self.crontabs.items():

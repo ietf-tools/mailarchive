@@ -370,6 +370,20 @@ def test_months_the_hourly_task_will_rebuild_are_skipped():
 
 
 @pytest.mark.django_db(transaction=True)
+def test_no_months_are_skipped_while_the_hourly_task_is_failing():
+    elist = EmailListFactory.create(name='acme')
+    recent = make_message(elist)
+    Message.objects.filter(pk=recent.pk).update(updated=timezone.now())
+    Watermark.objects.create(name=MONTH_FILES_WATERMARK, value=timezone.now() - datetime.timedelta(days=1))
+
+    stats = reconcile_derived_artifacts(repair=True)
+
+    assert counts(stats, 'months_missing', 'months_skipped_recent') == {
+        'months_missing': 1, 'months_skipped_recent': 0}
+    assert os.path.exists(mbox_month_path(elist, 2024, 3))
+
+
+@pytest.mark.django_db(transaction=True)
 def test_month_repairs_wait_while_the_hourly_task_runs(caplog):
     caplog.set_level(logging.WARNING, logger='mlarchive.archive.derived_reconciliation')
     elist = EmailListFactory.create(name='acme')

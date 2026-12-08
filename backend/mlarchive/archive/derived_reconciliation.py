@@ -54,6 +54,9 @@ RECONCILE_MAX_DERIVED_REPAIRS = 1000
 # Messages changed this recently may still have their JSON in flight through
 # apply_derived_artifacts_task, whose retries take about half an hour.
 RECONCILE_JSON_GRACE = datetime.timedelta(hours=1)
+# A watermark older than this means rebuild_touched_months() is failing, so
+# months it has not caught up with are checked here rather than left to it.
+MONTH_FILES_WATERMARK_STALE = datetime.timedelta(hours=3)
 MONTH_FILE_PATTERN = re.compile(r'^(\d{4})-(\d{2})\.mail$')
 
 STAT_KEYS = (
@@ -386,7 +389,8 @@ def reconcile_derived_artifacts(list_name=None, repair=False, check_content=Fals
     more entries than the month has messages or fewer than it has messages
     with an indexed blob. check_content
     also compares each file with a fresh build, which reads every message blob.
-    Months that rebuild_touched_months() will rebuild anyway are left out.
+    Months that rebuild_touched_months() will rebuild anyway are left out,
+    unless its watermark is older than MONTH_FILES_WATERMARK_STALE.
 
     Repair is capped per kind and action at max_repairs: above it nothing of
     that kind and action is repaired, only reported. Returns a dict of counts.
@@ -400,8 +404,13 @@ def _reconcile_derived_artifacts(list_name, repair, check_content, max_repairs):
     start = timezone.now()
     recent = start - RECONCILE_JSON_GRACE
     watermark = Watermark.objects.filter(name=MONTH_FILES_WATERMARK).first()
-    # without a watermark the hourly task has not run, so nothing is left to it
-    touched_since = watermark.value - MONTH_FILES_WATERMARK_OVERLAP if watermark else start
+    if watermark and watermark.value >= start - MONTH_FILES_WATERMARK_STALE:
+        touched_since = watermark.value - MONTH_FILES_WATERMARK_OVERLAP
+    else:
+        if watermark:
+            logger.warning(f'reconcile derived artifacts: {watermark} is stale, '
+                           f'checking every month')
+        touched_since = start
     lists = EmailList.objects.order_by('name')
     if list_name is not None:
         lists = lists.filter(name=list_name)

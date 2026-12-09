@@ -15,8 +15,9 @@ request repairs it. Two kinds are checked:
   create_mbox_file() under the lock rebuild_touched_months() holds.
 
 A list whose message blobs are still in the bucket of its former visibility is
-waiting for an administrator's move (move_list_blobs). Its existing objects are
-reported and left alone, as setting EmailList.private alone moves nothing.
+waiting for an administrator's move (move_list_blobs), as setting
+EmailList.private alone moves nothing. Those blobs can't be read through the
+list, so its objects can't be judged: the list is skipped and logged as an error.
 
 Not checked: whether R2 holds what blobdb holds, which is replication's concern,
 and whether JSON that exists still carries current next/previous links.
@@ -61,10 +62,10 @@ MONTH_FILE_PATTERN = re.compile(r'^(\d{4})-(\d{2})\.mail$')
 
 STAT_KEYS = (
     'lists', 'lists_awaiting_move', 'messages',
-    'json_objects', 'json_missing', 'json_orphaned', 'json_private', 'json_awaiting_move',
+    'json_objects', 'json_missing', 'json_orphaned', 'json_private',
     'json_unknown_lists', 'json_malformed', 'json_repaired', 'json_repair_failed',
     'month_files', 'months_checked', 'months_skipped_recent', 'months_missing', 'months_extra',
-    'months_miscounted', 'months_mismatched', 'months_private', 'months_awaiting_move',
+    'months_miscounted', 'months_mismatched', 'months_private',
     'month_unexpected_files', 'month_unknown_dirs', 'months_repaired', 'months_repair_failed',
     'months_repair_skipped',
 )
@@ -86,11 +87,11 @@ class ListState:
                 .values_list('hashcode', 'date', 'updated').iterator(chunk_size=5000)):
             self.messages[shorten_hashcode(hashcode)] = (hashcode, (date.year, date.month), updated)
         self.blobs = self._live_names(elist.blob_bucket) & self.messages.keys()
-        other = 'ml-messages' if elist.private else 'ml-messages-private'
+        self.other_bucket = 'ml-messages' if elist.private else 'ml-messages-private'
         # Only blobs of existing messages count: move_list_blobs moves nothing
         # else, so a leftover blob of a removed message would mark the list as
         # waiting forever.
-        self.stranded = self._live_names(other) & self.messages.keys()
+        self.stranded = self._live_names(self.other_bucket) & self.messages.keys()
 
     def _live_names(self, store):
         return names_under(store, self.prefix)
@@ -109,7 +110,11 @@ def names_under(store, prefix):
 
 
 class Repairs:
-    """Collect the repairs of one category, up to one more than the cap."""
+    """Collect the repairs of one category.
+
+    Past the cap, items are only counted: the whole category is then skipped,
+    so the list is never used.
+    """
 
     def __init__(self, limit):
         self.limit = limit
@@ -118,9 +123,8 @@ class Repairs:
 
     def add(self, items):
         self.count += len(items)
-        room = self.limit + 1 - len(self.items)
-        if room > 0:
-            self.items.extend(items[:room])
+        if self.count <= self.limit:
+            self.items.extend(items)
 
     @property
     def over_limit(self):
@@ -139,20 +143,11 @@ def _check_list_json(state, recent, stats, drift, builds, deletes, orphan_delete
 
     if elist.private:
         public = sorted(present & state.messages.keys())
-        names = [state.prefix + short for short in public]
-        if state.awaiting_move:
-            stats['json_awaiting_move'] += len(public)
-            drift.add('JSON objects of private lists awaiting the blob move', names)
-            return
         stats['json_private'] += len(public)
-        drift.add('JSON objects of private lists', names)
+        drift.add('JSON objects of private lists', [state.prefix + short for short in public])
         deletes.add([derived.message_json_ref(elist.name, state.messages[short][0]) for short in public])
         return
 
-    if state.awaiting_move:
-        # their blobs are unreadable through the list until the move, so their
-        # JSON can't be built
-        return
     missing = sorted(
         short for short in (state.blobs - present)
         if state.messages[short][2] < recent)
@@ -162,7 +157,7 @@ def _check_list_json(state, recent, stats, drift, builds, deletes, orphan_delete
 
 
 def _check_unknown_json_lists(stats, drift, orphan_deletes):
-    """Find JSON objects named under no list: their messages are gone with the list."""
+    """Find JSON objects that don't belong to a current list and delete"""
     known = set(EmailList.objects.values_list('name', flat=True))
     live = StoredObject.objects.filter(store=JSON_BUCKET).exclude_deleted()
     malformed = list(live.exclude(name__contains='/').values_list('name', flat=True)[:1000])
@@ -182,11 +177,7 @@ def _check_unknown_json_lists(stats, drift, orphan_deletes):
 
 
 def _count_entries(path):
-    """Return the number of mbox entries in path.
-
-    Exact for files mbox_entry() wrote: it escapes every other line starting
-    "From " as ">From ".
-    """
+    """Return the number of mbox entries in path"""
     with open(path, 'rb') as f:
         return sum(1 for line in f if line.startswith(b'From '))
 
@@ -233,19 +224,9 @@ def _check_list_months(state, touched_since, check_content, stats, drift, rebuil
         drift.add('unexpected files in month directories', [f'{elist.name}/{name}' for name in sorted(others)])
 
     if elist.private:
-        labels = [_label(elist, *ym) for ym in sorted(files)]
-        if state.awaiting_move:
-            stats['months_awaiting_move'] += len(files)
-            drift.add('month files of private lists awaiting the blob move', labels)
-            return
         stats['months_private'] += len(files)
-        drift.add('month files of private lists', labels)
+        drift.add('month files of private lists', [_label(elist, *ym) for ym in sorted(files)])
         deletes.add([(elist.pk, DELETE, ym) for ym in sorted(files)])
-        return
-
-    if state.awaiting_move:
-        # the stranded blobs can't be read through the list, so a rebuild
-        # would drop their messages
         return
 
     # A file holds an entry per message with a readable blob. Its count must
@@ -379,22 +360,39 @@ def _repair_list_months(elist, actions, stats):
 
 def reconcile_derived_artifacts(list_name=None, repair=False, check_content=False,
                                 max_repairs=RECONCILE_MAX_DERIVED_REPAIRS):
-    """Compare the derived artifacts with the database, repairing drift on request.
+    """Find derived artifacts that no longer match the database, and optionally fix them.
 
-    Checks every list, or only list_name. For message JSON: objects with no
-    message, objects of private lists, and messages of public lists with a
-    blob but no object, leaving out messages changed in the last
-    RECONCILE_JSON_GRACE. For month files: files of private lists, files of
-    months with no messages, months with messages but no file, and files with
-    more entries than the month has messages or fewer than it has messages
-    with an indexed blob. check_content
-    also compares each file with a fresh build, which reads every message blob.
-    Months that rebuild_touched_months() will rebuild anyway are left out,
-    unless its watermark is older than MONTH_FILES_WATERMARK_STALE.
+    Only reports unless repair is True. Checks every list, or just list_name;
+    the checks for artifacts of lists that no longer exist only run when every
+    list is checked. A list still waiting for move_list_blobs is skipped and
+    logged as an error.
 
-    Repair is capped per kind and action at max_repairs: above it nothing of
-    that kind and action is repaired, only reported. Returns a dict of counts.
-    Raises TaskLockHeld if another run is in progress.
+    Message JSON (ml-messages-json), reported as drift:
+      - an object whose message is gone (repair: delete it)
+      - an object of a private list (repair: delete it)
+      - a public message with a blob but no object (repair: build it); messages
+        changed within RECONCILE_JSON_GRACE are skipped, their JSON may still
+        be on its way
+
+    Month files (ARCHIVE_MBOX_DIR/public), reported as drift:
+      - a file of a private list (repair: delete it)
+      - a file for a month with no messages (repair: delete it)
+      - a month with messages but no file (repair: build it)
+      - a file whose entry count is outside the range from "messages with an
+        indexed blob" up to "all messages" (repair: rebuild it)
+      - with check_content, a file that differs from a fresh build (repair:
+        rebuild it); this reads every message blob, so it is slow
+      Months that rebuild_touched_months() is about to rebuild are skipped,
+      unless its watermark is older than MONTH_FILES_WATERMARK_STALE.
+
+    Each kind of repair (JSON builds, JSON deletes, orphan JSON deletes, month
+    rebuilds, month deletes) is all-or-nothing: if it has more than max_repairs
+    items, none of them are done and an error is logged. This protects against
+    a bad index or empty database wiping the archive. Month repairs for a list
+    are left for the next run if rebuild_touched_months() holds its lock.
+
+    Returns a dict of counts keyed by STAT_KEYS. Raises TaskLockHeld if
+    another run is in progress.
     """
     with TaskLock.get_lock(RECONCILE_DERIVED_LOCK):
         return _reconcile_derived_artifacts(list_name, repair, check_content, max_repairs)
@@ -420,7 +418,6 @@ def _reconcile_derived_artifacts(list_name, repair, check_content, max_repairs):
     stats = Counter(dict.fromkeys(STAT_KEYS, 0))
     json_drift = DriftReport('message JSON')
     month_drift = DriftReport('month files')
-    list_drift = DriftReport('lists')
     json_builds, json_deletes, json_orphans = Repairs(max_repairs), Repairs(max_repairs), Repairs(max_repairs)
     month_rebuilds, month_deletes = Repairs(max_repairs), Repairs(max_repairs)
 
@@ -430,8 +427,14 @@ def _reconcile_derived_artifacts(list_name, repair, check_content, max_repairs):
         stats['lists'] += 1
         stats['messages'] += len(state.messages)
         if state.awaiting_move:
+            # a rebuild would drop the messages whose blobs can't be read, and
+            # a private list's public objects are the move's to delete
             stats['lists_awaiting_move'] += 1
-            list_drift.add('lists awaiting the blob move', [elist.name])
+            logger.error(
+                f'reconcile derived artifacts: {elist.name} skipped, {len(state.stranded)} '
+                f'message blob(s) still in {state.other_bucket}; run move_list_blobs for it')
+            progress.update(stats['lists'], elist.name)
+            continue
         _check_list_json(state, recent, stats, json_drift, json_builds, json_deletes, json_orphans)
         _check_list_months(state, touched_since, check_content, stats, month_drift,
                            month_rebuilds, month_deletes)
@@ -441,7 +444,7 @@ def _reconcile_derived_artifacts(list_name, repair, check_content, max_repairs):
         _check_unknown_json_lists(stats, json_drift, json_orphans)
         _check_unknown_month_dirs(stats, month_drift)
 
-    for drift in (list_drift, json_drift, month_drift):
+    for drift in (json_drift, month_drift):
         drift.log()
     if repair:
         _repair_json(json_builds, json_deletes, json_orphans, stats)

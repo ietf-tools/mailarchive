@@ -162,23 +162,30 @@ def test_json_of_private_list_is_deleted():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_private_list_awaiting_blob_move_is_left_alone():
+def test_private_list_awaiting_blob_move_is_skipped(caplog):
     elist = EmailListFactory.create(name='secret', private=True)
     stranded = make_message(elist, blob=False)
     store_bytes('ml-messages', stranded.get_blob_name(), b'Subject: old\n\nbody\n')
     store_json(stranded)
+    store_str(JSON, 'secret/orphanhashxxxxxxxxxxxxxx', content='{}')
     os.makedirs(os.path.dirname(mbox_month_path(elist, 2024, 3)))
     with open(mbox_month_path(elist, 2024, 3), 'wb') as f:
         f.write(b'From x\n\nbody\n\n')
 
-    stats = reconcile_derived_artifacts(repair=True)
+    with caplog.at_level(logging.ERROR):
+        stats = reconcile_derived_artifacts(repair=True)
 
-    assert counts(stats, 'lists_awaiting_move', 'json_awaiting_move', 'months_awaiting_move',
-                  'json_private', 'months_private') == {
-        'lists_awaiting_move': 1, 'json_awaiting_move': 1, 'months_awaiting_move': 1,
-        'json_private': 0, 'months_private': 0}
+    assert counts(stats, 'lists_awaiting_move', 'json_objects', 'json_private', 'json_orphaned',
+                  'month_files', 'months_private') == {
+        'lists_awaiting_move': 1, 'json_objects': 0, 'json_private': 0, 'json_orphaned': 0,
+        'month_files': 0, 'months_private': 0}
     assert json_exists(stranded.get_blob_name())
+    assert json_exists('secret/orphanhashxxxxxxxxxxxxxx')
     assert os.path.exists(mbox_month_path(elist, 2024, 3))
+    assert [r.getMessage() for r in caplog.records
+            if r.name == 'mlarchive.archive.derived_reconciliation' and r.levelno == logging.ERROR] == [
+        'reconcile derived artifacts: secret skipped, 1 message blob(s) still in '
+        'ml-messages; run move_list_blobs for it']
 
 
 @pytest.mark.django_db(transaction=True)
@@ -196,12 +203,15 @@ def test_leftover_blob_of_removed_message_does_not_mean_awaiting_move():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_public_list_awaiting_blob_move_builds_nothing():
+def test_public_list_awaiting_blob_move_is_skipped(caplog):
     elist = EmailListFactory.create(name='acme')
     stranded = make_message(elist, blob=False)
     store_bytes('ml-messages-private', stranded.get_blob_name(), b'Subject: old\n\nbody\n')
 
-    stats = reconcile_derived_artifacts(repair=True)
+    with caplog.at_level(logging.ERROR):
+        stats = reconcile_derived_artifacts(repair=True)
+
+    assert 'acme skipped, 1 message blob(s) still in ml-messages-private' in caplog.text
 
     assert counts(stats, 'lists_awaiting_move', 'json_missing', 'months_missing') == {
         'lists_awaiting_move': 1, 'json_missing': 0, 'months_missing': 0}
@@ -341,7 +351,8 @@ def test_month_files_of_private_list_are_deleted():
 
     # its blob is now in the public bucket, but the move has nothing to wait for
     # once it is gone, so move it as an administrator would
-    assert stats['months_awaiting_move'] == 1
+    assert counts(stats, 'lists_awaiting_move', 'months_private') == {
+        'lists_awaiting_move': 1, 'months_private': 0}
     message = Message.objects.get()
     store_bytes('ml-messages-private', message.get_blob_name(), b'Subject: x\n\nbody\n')
     StoredObject.objects.filter(store='ml-messages').delete()

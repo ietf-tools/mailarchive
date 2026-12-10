@@ -844,16 +844,34 @@ def check_inactive(prompt=True):
     EmailList.objects.filter(name__in=to_inactive).update(active=False)
 
 
+def mbox_month_path(elist, year, month):
+    """Return the path of the public month file of elist for year and month."""
+    return os.path.join(settings.ARCHIVE_MBOX_DIR, 'public', elist.name, f'{year:04d}-{month:02d}.mail')
+
+
+def mbox_month_messages(elist, year, month):
+    """Return the messages of one month file, in the order they are written."""
+    return (elist.message_set
+            .filter(date__month=month, date__year=year)
+            .select_related('email_list')
+            .order_by('date', 'id'))
+
+
+def mbox_entries(messages):
+    """Yield the mbox entry of each message, skipping those whose blob can't be read."""
+    for message in messages.iterator():
+        entry = mbox_entry(message)
+        if entry:
+            yield entry
+
+
 def create_mbox_file(month, year, elist):
     # private lists should not have mbox files in rsync
     if elist.private:
         return
-    filename = '{:04d}-{:02d}.mail'.format(year, month)
-    path = os.path.join(settings.ARCHIVE_MBOX_DIR, 'public', elist.name, filename)
-    messages = (elist.message_set
-                .filter(date__month=month, date__year=year)
-                .select_related('email_list')
-                .order_by('date', 'id'))
+    path = mbox_month_path(elist, year, month)
+    filename = os.path.basename(path)
+    messages = mbox_month_messages(elist, year, month)
     if not messages.exists():
         if os.path.exists(path):
             os.remove(path)
@@ -863,10 +881,8 @@ def create_mbox_file(month, year, elist):
     fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.' + filename)
     try:
         with os.fdopen(fd, 'wb') as f:
-            for message in messages.iterator():
-                entry = mbox_entry(message)
-                if entry:
-                    f.write(entry)
+            for entry in mbox_entries(messages):
+                f.write(entry)
         os.chmod(temp_path, 0o644)
         os.replace(temp_path, path)
     finally:

@@ -24,6 +24,8 @@ from mlarchive.archive.utils import remove_selected
 from mlarchive.archive.stored_object_reconciliation import (
     RECONCILE_MAX_MISSING_REPAIRS, reconcile_bucket, reconcile_stored_objects)
 from mlarchive.archive.blob_checksum_repair import recompute_stale_checksums
+from mlarchive.archive.derived_reconciliation import (
+    RECONCILE_MAX_DERIVED_REPAIRS, reconcile_derived_artifacts)
 from mlarchive.archive.utils import mark_not_spam
 from mlarchive.archive.utils import move_list_blobs
 from mlarchive.archive.utils import purge_confirmed_dupes
@@ -335,6 +337,22 @@ def rebuild_touched_months_task():
         rebuild_touched_months()
     except Exception as err:
         logger.error(f"Error in rebuild_touched_months_task: {err}")
+
+
+@shared_task
+def reconcile_derived_artifacts_task(list_name=None, repair=False, check_content=False,
+                                     max_repairs=RECONCILE_MAX_DERIVED_REPAIRS):
+    """Compare the derived artifacts with the database, repairing drift if repair is set.
+
+    Forwards every argument to reconcile_derived_artifacts. The only repair for
+    refs derived.emit() lost; run with the defaults for a report only.
+    """
+    try:
+        reconcile_derived_artifacts(
+            list_name=list_name, repair=repair, check_content=check_content,
+            max_repairs=max_repairs)
+    except Exception as err:
+        logger.error(f"Error in reconcile_derived_artifacts_task: {err}")
 
 
 @shared_task

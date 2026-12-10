@@ -9,88 +9,125 @@ Mustache.escape = (text) => String(text)
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#x27;')
 
+// Seconds a response may be cached at the edge and in browsers. Nothing
+// purges these responses: a rewritten or deleted R2 object reaches readers
+// within this time. Keep in step with MESSAGE_CACHE_MAX_AGE in Django's settings.
+const CACHE_TTL = 300
+
+// caches.default also holds the zone's cached origin responses, under the real
+// URLs and with the Cache Rule's TTL. Keys under a path no rule matches and no
+// request fetches keep the two apart.
+const CACHE_KEY_PREFIX = '/__worker-cache'
+
 /**
  * Main worker entry point
  */
 export default {
   async fetch (request, env, ctx) {
     try {
-      const url = new URL(request.url)
+      const { pathname } = new URL(request.url)
 
-      // Only handle /arch/msg/ and /arch/ajax/msg/ paths
-      const { pathname } = url
-      if (!pathname.startsWith('/arch/msg/') && !pathname.startsWith('/arch/ajax/msg/')) {
+      if (!isMessagePath(pathname)) {
         return proxyToOrigin(request, env)
       }
 
-      // Check for authentication - if present, always proxy
+      // Checked before the cache, so a logged-in reader never gets a cached anonymous page
       if (isAuthenticated(request)) {
         return proxyToOrigin(request, env, 'authenticated')
       }
 
-      // Parse URL to extract list, hashcode, and request type
       const parsed = parseMessageUrl(pathname)
       if (!parsed) {
         return proxyToOrigin(request, env, 'invalid-url')
       }
 
-      const { list, hashcode, type } = parsed
-      const r2Key = `${list}/${hashcode}`
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return proxyToOrigin(request, env, 'method')
+      }
 
-      // Try to serve from R2
+      const cache = caches.default
+      const cacheKey = new Request(new URL(CACHE_KEY_PREFIX + canonicalPath(parsed), request.url))
+      const cached = await cache.match(cacheKey)
+      if (cached) {
+        const response = new Response(cached.body, cached)
+        response.headers.set('X-Worker-Cache', 'HIT')
+        return response
+      }
+
+      let response
       try {
-        if (type === 'download') {
-          const blob = await env.RAW_MESSAGES.get(r2Key)
-          if (!blob) {
-            return proxyToOrigin(request, env, 'r2-miss')
-          }
-          return new Response(blob.body, {
-            status: 200,
-            headers: {
-              'Content-Type': 'message/rfc822',
-              'Content-Disposition': `attachment; filename="${list}_${hashcode}.eml"`,
-              'Cache-Control': 'public, max-age=86400',
-              'X-Served-By': 'cloudflare-worker-r2',
-            },
-          })
-        }
-
-        const messageJson = await env.MESSAGES.get(r2Key)
-        if (!messageJson) {
-          return proxyToOrigin(request, env, 'r2-miss')
-        }
-
-        const data = JSON.parse(await messageJson.text())
-
-        if (type === 'ajax') {
-          return new Response(renderAjaxFragment(data), {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/html; charset=utf-8',
-              'Cache-Control': 'public, max-age=86400',
-              'X-Served-By': 'cloudflare-worker-r2',
-            },
-          })
-        }
-
-        const html = renderTemplate(template, data, list)
-        return new Response(html, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'public, max-age=3600',
-            'X-Served-By': 'cloudflare-worker-r2',
-          },
-        })
+        response = await renderFromR2(parsed, env)
       } catch (error) {
         console.error('Error serving from R2:', error.message)
         return proxyToOrigin(request, env, 'r2-error')
       }
+      if (!response) {
+        return proxyToOrigin(request, env, 'r2-miss')
+      }
+
+      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch((error) => {
+        console.error('Error writing to cache:', error.message)
+      }))
+      response.headers.set('X-Worker-Cache', 'MISS')
+      return response
     } catch (error) {
       console.error('Worker error:', error.message)
       return proxyToOrigin(request, env, 'worker-error')
     }
   },
+}
+
+function isMessagePath (pathname) {
+  return pathname.startsWith('/arch/msg/') || pathname.startsWith('/arch/ajax/msg/')
+}
+
+/**
+ * The one path each message response is cached under, after CACHE_KEY_PREFIX. The
+ * rendering ignores the query string and the trailing slash, so neither may split
+ * or bust the cache.
+ */
+function canonicalPath ({ list, hashcode, type }) {
+  switch (type) {
+    case 'ajax':
+      return `/arch/ajax/msg/${list}/${hashcode}/`
+    case 'download':
+      return `/arch/msg/${list}/${hashcode}/download/`
+    default:
+      return `/arch/msg/${list}/${hashcode}/`
+  }
+}
+
+/**
+ * Build the response for a parsed message URL from R2, or null if its object is missing
+ */
+async function renderFromR2 ({ list, hashcode, type }, env) {
+  const r2Key = `${list}/${hashcode}`
+  const headers = {
+    'Cache-Control': `public, max-age=${CACHE_TTL}`,
+    'X-Served-By': 'cloudflare-worker-r2',
+  }
+
+  if (type === 'download') {
+    const blob = await env.RAW_MESSAGES.get(r2Key)
+    if (!blob) return null
+    return new Response(blob.body, {
+      status: 200,
+      headers: {
+        ...headers,
+        'Content-Type': 'message/rfc822',
+        'Content-Disposition': `attachment; filename="${list}_${hashcode}.eml"`,
+      },
+    })
+  }
+
+  const messageJson = await env.MESSAGES.get(r2Key)
+  if (!messageJson) return null
+  const data = JSON.parse(await messageJson.text())
+  const html = type === 'ajax' ? renderAjaxFragment(data) : renderTemplate(template, data, list)
+  return new Response(html, {
+    status: 200,
+    headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
+  })
 }
 
 /**
@@ -235,8 +272,15 @@ async function proxyToOrigin (request, env, reason = 'default') {
     headers: request.headers,
   })
 
+  // A zone Cache Rule caches anonymous origin message pages and nothing purges them,
+  // so their TTL is the worker's to set. cf.cacheTtl takes precedence over Cache Rules
+  // (compatibility flag request_cf_overrides_cache_rules).
+  const init = isMessagePath(url.pathname) && !isAuthenticated(request)
+    ? { cf: { cacheTtl: CACHE_TTL } }
+    : {}
+
   try {
-    const response = await fetch(newRequest)
+    const response = await fetch(newRequest, init)
 
     // Clone response and add custom header
     const newResponse = new Response(response.body, response)

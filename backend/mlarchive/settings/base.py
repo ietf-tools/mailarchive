@@ -629,6 +629,8 @@ CLOUDFLARE_AUTH_EMAIL = env("CLOUDFLARE_AUTH_EMAIL")
 CLOUDFLARE_AUTH_KEY = env("CLOUDFLARE_AUTH_KEY")
 CLOUDFLARE_ZONE_ID = env("CLOUDFLARE_ZONE_ID")
 CACHE_CONTROL_MAX_AGE = 60 * 60 * 24 * 7     # one week
+# Message pages are never purged; keep in step with CACHE_TTL in workers/messages/index.js
+MESSAGE_CACHE_MAX_AGE = 300
 CF_WORKER_TEMPLATE_DIR = os.path.join(ROOT_DIR, 'workers/messages/templates')
 
 # OIDC SETTINGS

@@ -79,7 +79,7 @@ def test_ajax_get_msg_cache_control(client, admin_client, admin_user):
     assert response.status_code == 200
     print(type(response.content))
     assert response.content.find(b'This is a test') != -1
-    assert response['cache-control'] == 'max-age=86400'
+    assert response['cache-control'] == 'max-age=300'
     assert response['Cache-Tag'] == msg.get_cache_tag()
 
     # test authorized access to restricted Message

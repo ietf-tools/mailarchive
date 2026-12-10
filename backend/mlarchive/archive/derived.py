@@ -67,8 +67,9 @@ THREAD = 'thread'               # key: "<thread id>"
 MONTH_INDEX = 'month_index'     # key: "<list name>/<YYYY-MM>"
 
 # kind -> builder(key), or None for a kind with no object of its own yet.
-# THREAD and MONTH_INDEX pages are still rendered by Django; they are tracked
-# so legacy_purge() can turn them into Cloudflare purges.
+# THREAD has no builder until the navigation index exists. MONTH_INDEX pages
+# are still rendered by Django; they are tracked so legacy_purge() can turn
+# them into Cloudflare purges.
 _BUILDERS = {
     THREAD: None,
     MONTH_INDEX: None,
@@ -390,28 +391,27 @@ def apply_and_purge(refs):
 # --------------------------------------------------
 # Legacy Cloudflare purging
 # --------------------------------------------------
-# Temporary, while message pages and static index pages are still rendered
-# by Django and cached by Cloudflare. Remove once they are served from
-# objects written by apply().
+# Temporary, while static index pages are still rendered by Django and
+# cached by Cloudflare. Remove once they are served from objects written by
+# apply().
+#
+# Message pages need no purge. The messages worker caches what it renders
+# from R2 for a few minutes, and caps the edge cache of its origin fallback
+# at the same time, so a rewritten or deleted object reaches readers within
+# that time. See workers/messages/README.md.
 
-def legacy_purge_targets(refs):
-    """Returns (tags, urls), the Cloudflare Cache-Tags and urls of the cached
-    pages built from refs.
+def legacy_purge_urls(refs):
+    """Returns the urls of the cached static index pages built from refs.
 
-    Message pages are tagged by thread (Message.get_cache_tag()), so a THREAD
-    ref purges every message page in the thread. A MONTH_INDEX ref purges that
-    list-month's static date and thread index pages. MESSAGE_JSON refs need
-    nothing of their own: their pages go with their thread's tag.
+    A MONTH_INDEX ref purges that list-month's static date and thread index
+    pages, or its year's pages when the year is small. Other kinds need none.
     """
-    tags = set()
     urls = set()
     small_years = {}
     lists = {}
     this_year = datetime.datetime.today().year
     for ref in refs:
-        if ref.kind == THREAD:
-            tags.add(f'thread-{ref.key}')
-        elif ref.kind == MONTH_INDEX:
+        if ref.kind == MONTH_INDEX:
             list_name, year_month = ref.key.split('/', 1)
             year = int(year_month[:4])
             if list_name not in lists:
@@ -426,28 +426,24 @@ def legacy_purge_targets(refs):
             for view in ('archive_browse_static_date', 'archive_browse_static_thread'):
                 path = reverse(view, kwargs={'list_name': list_name, 'date': date})
                 urls.add(settings.ARCHIVE_HOST_URL + path)
-    return sorted(tags), sorted(urls)
+    return sorted(urls)
 
 
 def legacy_purge(refs):
-    """Purge the cached pages built from refs from Cloudflare.
-
-    Tags and urls go in separate requests: the API does not allow combining
-    them in one call, and keeping them apart means a failure of one does not
-    skip the other.
-    """
+    """Purge the cached static index pages built from refs from Cloudflare."""
     if not (settings.SERVER_MODE == 'production' and settings.USING_CDN):
         return
-    tags, urls = legacy_purge_targets(refs)
+    urls = legacy_purge_urls(refs)
+    if not urls:
+        return
     with Cloudflare(api_token=settings.CLOUDFLARE_AUTH_KEY) as cf:
-        for field, values in (('tags', tags), ('files', urls)):
-            for i in range(0, len(values), PURGE_CHUNK_SIZE):
-                chunk = values[i:i + PURGE_CHUNK_SIZE]
-                try:
-                    cf.cache.purge(zone_id=settings.CLOUDFLARE_ZONE_ID, **{field: chunk})
-                    logger.info(f'purging cached {field}: {chunk}')
-                except APIError as e:
-                    traceback.print_exc(file=sys.stdout)
-                    logger.error(e)
-                except requests.exceptions.HTTPError as e:
-                    logger.error(e)
+        for i in range(0, len(urls), PURGE_CHUNK_SIZE):
+            chunk = urls[i:i + PURGE_CHUNK_SIZE]
+            try:
+                cf.cache.purge(zone_id=settings.CLOUDFLARE_ZONE_ID, files=chunk)
+                logger.info(f'purging cached files: {chunk}')
+            except APIError as e:
+                traceback.print_exc(file=sys.stdout)
+                logger.error(e)
+            except requests.exceptions.HTTPError as e:
+                logger.error(e)

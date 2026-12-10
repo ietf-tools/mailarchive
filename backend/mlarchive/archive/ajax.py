@@ -50,7 +50,7 @@ def ajax_get_msg(request, msg, **kwargs):
     if msg.email_list.private:
         add_never_cache_headers(response)
     else:
-        patch_cache_control(response, max_age=86400)
+        patch_cache_control(response, max_age=settings.MESSAGE_CACHE_MAX_AGE)
         response['Cache-Tag'] = msg.get_cache_tag()
     return response
 

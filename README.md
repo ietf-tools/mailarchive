@@ -118,6 +118,7 @@ message for resubmission.
 | `ml-messages-incoming` | Staging for incoming messages |
 | `ml-messages-filtered`, `ml-messages-spam`, `ml-messages-dupes`, `ml-messages-failed` | Messages kept out of the searchable archive, by reason (failed = import errors) |
 | `ml-templates` | Templates for the Cloudflare Worker |
+| `ml-indexes` | Month index objects (date and thread order) for the Cloudflare Workers |
 
 ## Development
 

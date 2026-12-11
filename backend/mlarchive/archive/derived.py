@@ -45,6 +45,8 @@ from django.db import transaction
 from django.urls import reverse
 
 from mlarchive.archive.message_json import store_message_json
+from mlarchive.archive.month_index import STORAGE_KIND as MONTH_INDEX_STORAGE_KIND
+from mlarchive.archive.month_index import month_index_name, month_key, store_month_index
 from mlarchive.archive.models import EmailList, Message, Thread, is_small_year, shorten_hashcode
 from mlarchive.archive.storage_utils import remove_from_storage
 
@@ -66,12 +68,11 @@ MESSAGE_JSON = 'message_json'   # key: "<list name>/<hashcode>"
 THREAD = 'thread'               # key: "<thread id>"
 MONTH_INDEX = 'month_index'     # key: "<list name>/<YYYY-MM>"
 
-# kind -> builder(key), or None for a kind with no object of its own yet.
-# THREAD and MONTH_INDEX pages are still rendered by Django; they are tracked
-# so legacy_purge() can turn them into Cloudflare purges.
+# kind -> builder(key), or None for a kind with no object of its own.
+# THREAD has none: a thread's structure is part of its month index. It is
+# tracked so legacy_purge() can turn it into a Cloudflare purge.
 _BUILDERS = {
     THREAD: None,
-    MONTH_INDEX: None,
 }
 
 
@@ -105,7 +106,7 @@ def thread_ref(thread_id):
 
 
 def month_index_ref(list_name, date):
-    return ArtifactRef(MONTH_INDEX, f'{list_name}/{date.year:04d}-{date.month:02d}')
+    return ArtifactRef(MONTH_INDEX, f'{list_name}/{month_key(date)}')
 
 
 @builder(MESSAGE_JSON)
@@ -123,6 +124,18 @@ def build_message_json(key):
         # same name Message.get_blob_name() gives
         remove_from_storage(kind='ml-messages-json', name=f'{list_name}/{shorten_hashcode(hashcode)}',
                             warn_if_missing=False)
+
+
+@builder(MONTH_INDEX)
+def build_month_index(key):
+    """Write the list-month's ml-indexes object, or delete it if it should not exist."""
+    list_name, year_month = key.split('/', 1)
+    email_list = EmailList.objects.filter(name=list_name).first()
+    if email_list:
+        store_month_index(email_list, year_month)
+    else:
+        remove_from_storage(kind=MONTH_INDEX_STORAGE_KIND,
+                            name=month_index_name(list_name, year_month), warn_if_missing=False)
 
 
 # --------------------------------------------------

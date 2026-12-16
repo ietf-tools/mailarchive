@@ -160,10 +160,9 @@ def _check_unknown_json_lists(stats, drift, orphan_deletes):
     """Find JSON objects that don't belong to a current list and delete"""
     known = set(EmailList.objects.values_list('name', flat=True))
     live = StoredObject.objects.filter(store=JSON_BUCKET).exclude_deleted()
-    malformed = list(live.exclude(name__contains='/').values_list('name', flat=True)[:1000])
-    if malformed:
-        stats['json_malformed'] += live.exclude(name__contains='/').count()
-        drift.add('JSON objects named outside any list', malformed)
+    malformed = list(live.exclude(name__contains='/').values_list('name', flat=True))
+    stats['json_malformed'] += len(malformed)
+    drift.add('JSON objects named outside any list', malformed)
     name_prefix = Func(F('name'), Value('/'), Value(1), function='split_part', output_field=CharField())
     prefixes = (live.filter(name__contains='/').annotate(prefix=name_prefix)
                 .values_list('prefix', flat=True).distinct())

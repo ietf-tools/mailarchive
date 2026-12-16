@@ -10,16 +10,13 @@ from django.apps import apps
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
-from django.core.management import call_command
 
 from mlarchive.archive.backends.elasticsearch import ESBackend
 from mlarchive.celeryapp import app
-from mlarchive.archive.utils import create_mbox_file
 from mlarchive.archive.utils import get_membership
 from mlarchive.archive.utils import get_subscriber_counts
 from mlarchive.archive.utils import purge_incoming
 from mlarchive.archive.utils import rebuild_touched_months
-from mlarchive.archive.utils import init_private_list_members
 from mlarchive.archive.utils import remove_selected
 from mlarchive.archive.stored_object_reconciliation import (
     RECONCILE_MAX_MISSING_REPAIRS, reconcile_bucket, reconcile_stored_objects)
@@ -32,7 +29,7 @@ from mlarchive.archive.utils import purge_confirmed_dupes
 from mlarchive.archive.utils import import_message_blob
 from mlarchive.archive.utils import load_hidden_messages
 from mlarchive.archive.utils import fetch_nav_for_batch
-from mlarchive.archive.models import EmailList, Message, User
+from mlarchive.archive.models import Message
 from mlarchive.archive.mail import Loader
 from mlarchive.archive.message_json import store_message_json
 from mlarchive.archive import derived
@@ -353,15 +350,6 @@ def reconcile_derived_artifacts_task(list_name=None, repair=False, check_content
             max_repairs=max_repairs)
     except Exception as err:
         logger.error(f"Error in reconcile_derived_artifacts_task: {err}")
-
-
-@shared_task
-def init_private_list_members_task():
-    '''Initialize the private list membership'''
-    try:
-        init_private_list_members()
-    except Exception as err:
-        logger.error(f"Error in init_private_list_members_task: {err}")
 
 
 @shared_task

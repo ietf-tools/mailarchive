@@ -7,9 +7,9 @@ A lightweight Cloudflare Worker that serves email message detail pages from R2 s
 - ✅ **R2-backed rendering**: Serves pre-rendered JSON from R2 with Mustache templates
 - ✅ **Authentication-aware**: Automatically proxies authenticated requests to origin
 - ✅ **Graceful fallback**: Falls back to origin on any error or missing content
-- ✅ **Template caching**: In-memory template cache with configurable TTL
+- ✅ **Short-TTL edge cache**: Rendered responses are kept in the Cache API for `CACHE_TTL` seconds
 - ✅ **Hashcode validation**: Validates 27-character base64 hashcodes
-- ✅ **Lightweight**: ~275 lines, single dependency (Mustache)
+- ✅ **Lightweight**: single dependency (Mustache)
 
 ## Installation
 
@@ -46,22 +46,60 @@ npm run deploy
 
 ## Configuration
 
-Edit `wrangler.toml` to configure:
+Edit `wrangler.jsonc` to configure, per environment:
 
-- **R2 Bindings**: `MESSAGES` and `TEMPLATES` buckets
-- **Origin URL**: Default `https://mailarchive.ietf.org`
-- **Template name**: Default `message-detail.html`
-- **Template cache TTL**: Default 3600 seconds
+- **R2 Bindings**: `MESSAGES` (message JSON) and `RAW_MESSAGES` (raw messages)
+- **Origin URL**: `ORIGIN_URL`, default `https://mailarchive.ietf.org`
+
+`CACHE_TTL` in `index.js` sets how long responses are cached, 300 seconds.
 
 ## How It Works
 
 ### Request Flow
 
-1. **Authentication Check**: If `sessionid` cookie present → proxy to origin
+1. **Authentication Check**: If `sessionid` cookie present → proxy to origin, uncached
 2. **URL Parsing**: Extract list name and hashcode from `/arch/msg/{list}/{hashcode}/`
-3. **R2 Lookup**: Try to fetch JSON from `ml-messages-json/{list}/{hashcode}`
-4. **Template Rendering**: If found, render with Mustache template
-5. **Fallback**: On any error or miss → proxy to origin
+3. **Cache Lookup**: Serve from the Cache API if a fresh copy exists
+4. **R2 Lookup**: Try to fetch JSON from `ml-messages-json/{list}/{hashcode}`
+5. **Template Rendering**: If found, render with Mustache template and cache the response
+6. **Fallback**: On any error or miss → proxy to origin
+
+### Caching and invalidation
+
+Nothing purges message pages. Django changes a page by rewriting or deleting its R2
+object, and the change reaches readers within `CACHE_TTL` seconds:
+
+- Responses rendered from R2 (full page, ajax fragment, download) are put in the Cache
+  API with `Cache-Control: public, max-age=CACHE_TTL`, which also bounds browser caches.
+  The cache key is the canonical path under `/__worker-cache`, a path no Cache Rule
+  matches and no request fetches, so the zone's cached origin responses never answer a
+  lookup. The query string and a missing trailing slash do not change the key. The Cache
+  API is per data center.
+- Origin responses the worker falls back to (r2-miss, errors) are cached by the zone
+  Cache Rule below. The worker's anonymous fallback fetches set `cf.cacheTtl` to
+  `CACHE_TTL`, which takes precedence over Cache Rules (compatibility flag
+  `request_cf_overrides_cache_rules`, default since 2025-04-02), so a removed message's
+  origin 404 shows within `CACHE_TTL`. Authenticated requests are never cached.
+- To invalidate everything at once, use Purge Everything, which also clears Cache API
+  entries.
+
+The same limit is set in three places; keep them in step:
+
+| Where | Setting | Value |
+|---|---|---|
+| This worker | `CACHE_TTL` in `index.js` | 300 |
+| Django | `MESSAGE_CACHE_MAX_AGE` in `settings/base.py` (ajax fragment `max-age`) | 300 |
+| Cloudflare dashboard | Cache Rule for `/arch/msg/*` and `/arch/ajax/msg/*` | Edge TTL 300 |
+
+#### Zone Cache Rule
+
+The rule lives in the Cloudflare dashboard, not in this repo:
+
+- **Matches:** `/arch/msg/*` and `/arch/ajax/msg/*` on anonymous requests.
+- **Edge TTL:** 300 seconds, equal to `CACHE_TTL`. In normal operation the worker's
+  `cf.cacheTtl` overrides it. It takes effect only when the worker is bypassed (it fails
+  open, or its route is disabled), and then it still protects the origin while keeping
+  stale pages to `CACHE_TTL`, since nothing purges them.
 
 ### R2 Buckets
 
@@ -150,16 +188,18 @@ wrangler r2 object put ml-messages-json/testlist/aBcDeFgHiJkLmNoPqRsTuVwXyZ1 --f
 The worker adds custom headers for debugging:
 
 - **X-Served-By**: `cloudflare-worker-r2` when served from R2
+- **X-Worker-Cache**: `HIT` when served from the Cache API, `MISS` when rendered from R2
 - **X-Worker-Action**: Proxy reason when falling back to origin
   - `proxy-to-origin:authenticated` - Request was authenticated
   - `proxy-to-origin:invalid-url` - URL didn't match pattern
+  - `proxy-to-origin:method` - Not a GET or HEAD request
   - `proxy-to-origin:r2-miss` - JSON not found in R2
-  - `proxy-to-origin:template-missing` - Template not in R2
   - `proxy-to-origin:r2-error` - Error reading R2 or rendering
+  - `proxy-to-origin:worker-error` - Any other error
 
 ## Performance
 
-- **Template caching**: Fetched once per worker instance
+- **Cache API hits**: No R2 read or rendering
 - **R2 latency**: <50ms typical
 - **Rendering**: <10ms with Mustache
 - **Total TTFB**: <200ms for R2-served content
@@ -175,7 +215,7 @@ The worker adds custom headers for debugging:
 
 ### Worker returns 503
 
-- Check R2 bucket bindings in `wrangler.toml`
+- Check R2 bucket bindings in `wrangler.jsonc`
 - Verify origin URL is accessible
 - Check worker logs: `wrangler tail`
 
@@ -197,10 +237,9 @@ The worker adds custom headers for debugging:
 1. Configure R2 buckets in Cloudflare dashboard
 2. Regenerate `templates/message-detail.html` with `create_cf_worker_templates()` if the
    Django template changed (it is bundled at build time; `ml-templates` is not read)
-3. Update `wrangler.toml` with production config
+3. Update `wrangler.jsonc` with production config
 4. Deploy: `npm run deploy`
-5. Add route in Cloudflare dashboard or uncomment in `wrangler.toml`
-6. Monitor logs and metrics
+5. Monitor logs and metrics
 
 ## License
 

@@ -400,15 +400,14 @@ def test_apply_failures(two_threads):
 # --------------------------------------------------
 
 @pytest.mark.django_db
-def test_legacy_purge_targets(two_threads):
+def test_legacy_purge_urls(two_threads):
     first, reply, other = two_threads
     host = 'https://mailarchive.ietf.org'
-    tags, urls = derived.legacy_purge_targets({
+    urls = derived.legacy_purge_urls({
         thread_ref(first.thread_id),
         message_json_ref('public', first.hashcode),
         month_index_ref('public', dt(2017, 2, 1)),
     })
-    assert tags == [first.get_cache_tag()]
     # 2017 has fewer than STATIC_INDEX_YEAR_MINIMUM messages, so is served as a year page
     assert urls == sorted([
         host + '/arch/browse/static/public/2017/',
@@ -417,12 +416,10 @@ def test_legacy_purge_targets(two_threads):
 
 
 @pytest.mark.django_db
-def test_legacy_purge_targets_month_pages(two_threads, settings):
+def test_legacy_purge_urls_month_pages(two_threads, settings):
     settings.STATIC_INDEX_YEAR_MINIMUM = 1
     first, reply, other = two_threads
-    tags, urls = derived.legacy_purge_targets(derived.touched_refs(MessageAdded(reply.pk)))
-    for message in (first, reply, other):
-        assert message.get_cache_tag() in tags
+    urls = derived.legacy_purge_urls(derived.touched_refs(MessageAdded(reply.pk)))
     assert set(reply.get_absolute_static_index_urls()) <= set(urls)
 
 
@@ -430,11 +427,14 @@ def test_legacy_purge_targets_month_pages(two_threads, settings):
 def test_legacy_purge_chunks(two_threads, settings):
     settings.SERVER_MODE = 'production'
     settings.USING_CDN = True
-    refs = {thread_ref(n) for n in range(derived.PURGE_CHUNK_SIZE + 1)}
+    settings.STATIC_INDEX_YEAR_MINIMUM = 0
+    refs = {month_index_ref('public', dt(2017, month, 1)) for month in range(1, 13)}
+    refs |= {month_index_ref('public', dt(2018, month, 1)) for month in range(1, 5)}
+    assert len(derived.legacy_purge_urls(refs)) == derived.PURGE_CHUNK_SIZE + 2
     with patch('mlarchive.archive.derived.Cloudflare') as cloudflare:
         derived.legacy_purge(refs)
     purge = cloudflare.return_value.__enter__.return_value.cache.purge
-    assert [len(call.kwargs['tags']) for call in purge.call_args_list] == [derived.PURGE_CHUNK_SIZE, 1]
+    assert [len(call.kwargs['files']) for call in purge.call_args_list] == [derived.PURGE_CHUNK_SIZE, 2]
 
 
 def test_task_acks_late():

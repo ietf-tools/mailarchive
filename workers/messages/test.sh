@@ -11,31 +11,31 @@ echo "Testing Mailarchive Message Worker"
 echo "===================================="
 echo ""
 
-echo "1. Test public message (should serve from R2 if available)"
+echo "1. Public message (served from R2 if available, X-Worker-Cache: MISS)"
 curl -s -i "${WORKER_URL}/arch/msg/${LIST}/${HASH}/" | head -20
 echo ""
 echo ""
 
-echo "2. Test with authentication (should proxy to origin)"
+echo "2. Same message again, with a query string (X-Worker-Cache: HIT)"
+curl -s -i "${WORKER_URL}/arch/msg/${LIST}/${HASH}?qid=test" | head -20
+echo ""
+echo ""
+
+echo "3. With authentication (should proxy to origin, never cached)"
 curl -s -i -H "Cookie: sessionid=test" "${WORKER_URL}/arch/msg/${LIST}/${HASH}/" | head -15
 echo ""
 echo ""
 
-echo "3. Test invalid URL (should proxy to origin)"
+echo "4. Invalid URL (should proxy to origin)"
 curl -s -i "${WORKER_URL}/arch/msg/${LIST}/tooshort/" | head -15
 echo ""
 echo ""
 
-echo "4. Test non-message path (should proxy to origin)"
+echo "5. Non-message path (should proxy to origin)"
 curl -s -i "${WORKER_URL}/arch/browse/${LIST}/" | head -15
-echo ""
-echo ""
-
-echo "5. Test with API key (should proxy to origin)"
-curl -s -i "${WORKER_URL}/arch/msg/${LIST}/${HASH}/?apikey=test" | head -15
 echo ""
 echo ""
 
 echo "Tests complete!"
 echo ""
-echo "Check the X-Served-By and X-Worker-Action headers to see how each request was handled."
+echo "Check the X-Served-By, X-Worker-Cache and X-Worker-Action headers to see how each request was handled."

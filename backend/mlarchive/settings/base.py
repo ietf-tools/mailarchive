@@ -298,7 +298,11 @@ STORAGES = {
     'ml-templates': {
         "BACKEND": "mlarchive.archive.storage.StoredObjectBlobdbStorage",
         "OPTIONS": {"bucket_name": 'ml-templates'},
-    }
+    },
+    'ml-indexes': {
+        "BACKEND": "mlarchive.archive.storage.StoredObjectBlobdbStorage",
+        "OPTIONS": {"bucket_name": 'ml-indexes'},
+    },
 }
 
 # Storages for artifacts stored as blobs
@@ -313,6 +317,7 @@ ARTIFACT_STORAGE_NAMES: list[str] = [
     "ml-messages-spam",
     "ml-messages-failed",
     "ml-templates",
+    "ml-indexes",
 ]
 
 ENABLE_BLOBSTORAGE = True

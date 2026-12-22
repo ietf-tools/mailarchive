@@ -12,6 +12,7 @@ import re
 import string
 import tarfile
 import tempfile
+import uuid
 from email.utils import parsedate_to_datetime
 from io import BytesIO
 
@@ -371,11 +372,14 @@ def get_random_token(length=32):
 def build_maildir_tar(results, tar, basename):
     """Returns tar file with messages from SearchQuerySet in maildir format"""
     for result in results:
-        arcname = os.path.join(basename, result.object.email_list.name, result.object.hashcode)
+        list_name = result.object.email_list.name
+        timestamp = result.object.date.timestamp()
+        filename = f'{int(timestamp)}.{uuid.uuid4().hex}.{list_name}.ietf.org'
+        arcname = os.path.join(basename, list_name, filename)
         content = result.object.get_raw_message()
         info = tarfile.TarInfo(name=arcname)
         info.size = len(content)
-        info.mtime = result.object.date.timestamp()
+        info.mtime = timestamp
         tar.addfile(info, BytesIO(content))
     return tar
 

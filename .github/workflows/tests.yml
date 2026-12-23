@@ -15,6 +15,24 @@ on:
         type: string
 
 jobs:
+  frontend-build:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # same Node version as the release build in build.yml
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+
+      - name: Build assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
   tests-python:
     name: Python Tests
     runs-on: ubuntu-latest

@@ -8,7 +8,10 @@ on:
       - 'backend/**'
       - 'frontend/scss/**'
       - 'frontend/package.json'
+      - 'frontend/package-lock.json'
       - 'requirements.txt'
+      - '.github/workflows/ci-run-tests.yml'
+      - '.github/workflows/tests.yml'
 
 jobs:
   tests:

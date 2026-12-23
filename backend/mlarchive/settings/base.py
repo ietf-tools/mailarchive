@@ -81,7 +81,6 @@ env = environ.Env(
     TYPESENSE_PROTOCOL=(str, 'http'),
     TYPESENSE_API_KEY=(str, 'xyz'),
     EXPORT_LIMIT=(int, 5000),
-    HTAUTH_PASSWD_FILENAME=(str, ''),
     INTERNAL_IPS=(list, []),
     LOG_DIR=(str, '/var/log/mail-archive'),
     LOG_HANDLERS=(list, ['mlarchive']),
@@ -577,10 +576,7 @@ LOGIN_REDIRECT_URL = '/arch/'
 LOGOUT_REDIRECT_URL = '/arch/'
 AUTHENTICATION_BACKENDS = (
     'mlarchive.authbackend.oidc.CustomOIDCBackend',
-    # 'mlarchive.archive.backends.authbackend.HtauthBackend',
 )
-
-HTAUTH_PASSWD_FILENAME = env("HTAUTH_PASSWD_FILENAME")
 
 # Cache settings
 CACHES = {

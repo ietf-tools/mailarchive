@@ -1042,8 +1042,9 @@ def test_is_duplicate_message_leading_whitespace_is_content():
     assert is_duplicate_message(msg1, msg2) is False
 
 
-def test_create_cf_worker_templates():
-    """Test the creation of the Cloudflare worker message edge template"""
+def test_create_cf_worker_templates(settings, tmp_path):
+    """Test the creation of the Cloudflare worker message edge template."""
+    settings.CF_WORKER_TEMPLATE_DIR = str(tmp_path)
     create_cf_worker_templates()
     path = os.path.join(settings.CF_WORKER_TEMPLATE_DIR, 'message-detail.html')
     assert os.path.exists(path)

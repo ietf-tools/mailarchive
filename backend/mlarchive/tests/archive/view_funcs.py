@@ -4,8 +4,10 @@ import io
 import mailbox
 import os
 import pytest
+import re
 import tarfile
 from datetime import timezone
+from types import SimpleNamespace
 from factories import (EmailListFactory, ThreadFactory, MessageFactory, UserFactory,
     store_message_blob)
 
@@ -16,7 +18,7 @@ from django.urls import reverse
 from django.utils.encoding import smart_str
 
 from mlarchive.archive.view_funcs import (chunks, initialize_formsets, get_columns,
-    get_export, get_query_neighbors, apply_objects, build_mbox_tar, get_thread_page_ids)
+    get_export, get_query_neighbors, apply_objects, build_maildir_tar, build_mbox_tar, get_thread_page_ids)
 from mlarchive.archive.models import EmailList, Message, Thread
 from mlarchive.utils.test_utils import get_request
 
@@ -235,6 +237,27 @@ def test_get_export_mbox_latin1(client, latin1_messages, tmpdir):
     mbox = mailbox.mbox(mboxs[0])
     assert len(mbox) == 1
     mbox.close()
+
+
+def test_maildir_export_names():
+    date = datetime.datetime(2024, 1, 1, tzinfo=timezone.utc)
+    results = [
+        SimpleNamespace(object=SimpleNamespace(
+            date=date, email_list=SimpleNamespace(name='acme'), hashcode=code,
+            get_raw_message=lambda: b'Subject: example\n\nbody\n'))
+        for code in ('-abc=', 'xyz#')
+    ]
+    output = io.BytesIO()
+    with tarfile.open(mode='w', fileobj=output) as tar:
+        build_maildir_tar(results, tar, 'export')
+    output.seek(0)
+    with tarfile.open(fileobj=output) as tar:
+        assert len(set(tar.getnames())) == 2
+        for member in tar:
+            name = member.name.replace(os.sep, '/')
+            assert re.fullmatch(r'export/acme/1704067200\.[a-f0-9]+\.acme\.ietf\.org', name)
+            assert member.mtime == date.timestamp()
+            assert tar.extractfile(member).read() == b'Subject: example\n\nbody\n'
 
 
 @pytest.mark.django_db(transaction=True)

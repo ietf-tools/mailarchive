@@ -39,6 +39,12 @@ updates:
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    ignore:
+      # Sass 2 removed the global red(), green() and blue() functions that
+      # Bootstrap 5.3.9 still calls, so the build fails. Retry on each Bootstrap
+      # bump and remove this once `npm run build` passes with sass 2.
+      - dependency-name: "sass"
+        update-types: ["version-update:semver-major"]
     groups:
       npm:
         patterns:

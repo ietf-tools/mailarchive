@@ -7,7 +7,7 @@
     "nanoid": "6.0.2",
     "nanoid-dictionary": "5.0.0",
     "slugify": "1.6.9",
-    "tar": "^8.1.10",
+    "tar": "^8.2.2",
     "yargs": "^18.2.1"
   },
   "engines": {
